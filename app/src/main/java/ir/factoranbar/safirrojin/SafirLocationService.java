@@ -48,6 +48,7 @@ public class SafirLocationService extends Service implements LocationListener {
     private LocationManager locationManager;
     private PowerManager.WakeLock wakeLock;
     private final ExecutorService netExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService pttExecutor = Executors.newSingleThreadExecutor();
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     private final Object queueLock = new Object();
     private long lastFixMs = 0;
@@ -61,6 +62,21 @@ public class SafirLocationService extends Service implements LocationListener {
         public void run() {
             runWatchdog();
             watchdogHandler.postDelayed(this, 15000);
+        }
+    };
+
+    private final Runnable pttPoller = new Runnable() {
+        @Override
+        public void run() {
+            if (!tripIsActive()) return;
+            SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE);
+            final String code = prefs.getString("trackCode", "");
+            if (code != null && !code.trim().isEmpty()) {
+                try {
+                    pttExecutor.execute(() -> PttWalkieTalkiePoller.pollOnce(getApplicationContext(), MainActivity.SERVER_ORIGIN, code));
+                } catch (Exception ignored) {}
+            }
+            watchdogHandler.postDelayed(this, 4000);
         }
     };
 
@@ -94,6 +110,7 @@ public class SafirLocationService extends Service implements LocationListener {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         if ("STOP_TRACKING".equals(action)) {
+            watchdogHandler.removeCallbacks(pttPoller);
             cancelRevive();
             isRegistered = false;
             stopForeground(true);
@@ -127,6 +144,8 @@ public class SafirLocationService extends Service implements LocationListener {
         }
         watchdogHandler.removeCallbacks(watchdog);
         watchdogHandler.postDelayed(watchdog, 12000);
+        watchdogHandler.removeCallbacks(pttPoller);
+        watchdogHandler.postDelayed(pttPoller, 3000);
         scheduleRevive(60000);
         netExecutor.execute(this::flushQueue);
         return START_STICKY;
@@ -180,6 +199,7 @@ public class SafirLocationService extends Service implements LocationListener {
 
     private void runWatchdog() {
         if (!tripIsActive()) {
+            watchdogHandler.removeCallbacks(pttPoller);
             cancelRevive();
             isRegistered = false;
             stopForeground(true);
@@ -202,7 +222,7 @@ public class SafirLocationService extends Service implements LocationListener {
             }
         }
         updateNotification(gpsOn
-                ? "ارسال خودکار موقعیت فعال است و به محض پایان سفر در انبار خاموش می‌شود."
+                ? "ارسال موقعیت و بی‌سیم فوری فعال است و با پایان سفر خاموش می‌شود."
                 : "⚠️ GPS گوشی خاموش است؛ لوکیشن را روشن کنید تا مسیر ثبت شود.");
         scheduleRevive(60000);
         netExecutor.execute(this::flushQueue);
@@ -247,7 +267,7 @@ public class SafirLocationService extends Service implements LocationListener {
     @Override
     public void onProviderEnabled(String provider) {
         requestLocationUpdatesSafely();
-        updateNotification("ارسال خودکار موقعیت فعال است و به محض پایان سفر در انبار خاموش می‌شود.");
+        updateNotification("ارسال موقعیت و بی‌سیم فوری فعال است و با پایان سفر خاموش می‌شود.");
     }
 
     @Override
@@ -264,6 +284,7 @@ public class SafirLocationService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         watchdogHandler.removeCallbacks(watchdog);
+        watchdogHandler.removeCallbacks(pttPoller);
         if (!tripIsActive()) {
             cancelRevive();
         } else {
@@ -276,6 +297,7 @@ public class SafirLocationService extends Service implements LocationListener {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
         netExecutor.shutdownNow();
+        pttExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -444,7 +466,7 @@ public class SafirLocationService extends Service implements LocationListener {
     }
 
     private Notification buildTrackingNotification() {
-        return buildTrackingNotification("ارسال خودکار موقعیت فعال است و به محض پایان سفر در انبار خاموش می‌شود.");
+        return buildTrackingNotification("ارسال موقعیت و بی‌سیم فوری فعال است و با پایان سفر خاموش می‌شود.");
     }
 
     private Notification buildTrackingNotification(String text) {
